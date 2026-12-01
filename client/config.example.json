@@ -1,0 +1,13 @@
+{
+  "root": "/home/example/cloud-storage",
+  "rclone_path": "/usr/bin/rclone",
+  "rclone_config_path": "/home/example/.config/cloud-storage-sync/rclone.conf",
+  "remote": "dropbox:",
+  "dropbox_app_key": "public-app-key",
+  "dropbox_token_path": "/home/example/.config/cloud-storage-sync/dropbox-token.json",
+  "device_id": "example-device",
+  "ignored_paths": [
+    ".dropbox",
+    ".dropbox.attr"
+  ]
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Dropbox direct cloud storage synchronization
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cloud-storage-sync daemon --quiet
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
