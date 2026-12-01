@@ -56,3 +56,5 @@ Get-ScheduledTaskInfo -TaskName cloud-storage-sync
 ```
 
 설정 위치는 Linux `~/.config/cloud-storage-sync`, macOS `~/Library/Application Support/cloud-storage-sync`, Windows `%APPDATA%\cloud-storage-sync`다. 새 상태 파일은 `dropbox-state.sqlite`다.
+
+Windows에서는 WinGet이 만든 `Links\rclone.exe` 심볼릭 링크 대신 그 링크의 실제 실행 파일 경로를 설정에 기록한다. 기존 설정에 링크가 남아 있어도 클라이언트가 시작할 때 실제 경로로 해석한다.

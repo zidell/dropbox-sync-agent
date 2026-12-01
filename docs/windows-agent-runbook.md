@@ -9,6 +9,8 @@
 & .\client\scripts\setup-windows.ps1
 ```
 
+설치 스크립트는 WinGet `Links\rclone.exe`가 심볼릭 링크이면 실제 실행 파일 경로로 해석해 설정에 저장한다. 런타임도 기존 설정의 링크를 다시 해석하므로 Windows 오류 448로 rclone 실행이 막히지 않아야 한다.
+
 5. 작업과 프로세스를 확인한다.
 
 ```powershell

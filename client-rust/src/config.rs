@@ -21,6 +21,14 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("read config {}", path.display()))?;
         let value: Self = serde_json::from_slice(&bytes).context("decode config")?;
+        #[cfg(windows)]
+        let value = {
+            let rclone_path = resolve_windows_links(&value.rclone_path)?;
+            Self {
+                rclone_path,
+                ..value
+            }
+        };
         value.validate()?;
         Ok(value)
     }
@@ -49,6 +57,29 @@ impl Config {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn resolve_windows_links(path: &Path) -> Result<PathBuf> {
+    let mut resolved = path.to_path_buf();
+    for _ in 0..8 {
+        let metadata = fs::symlink_metadata(&resolved)
+            .with_context(|| format!("inspect rclone executable {}", resolved.display()))?;
+        if !metadata.file_type().is_symlink() {
+            return Ok(resolved);
+        }
+        let target = fs::read_link(&resolved)
+            .with_context(|| format!("read rclone link {}", resolved.display()))?;
+        resolved = if target.is_absolute() {
+            target
+        } else {
+            resolved
+                .parent()
+                .context("rclone link has no parent directory")?
+                .join(target)
+        };
+    }
+    bail!("rclone executable has too many symbolic-link levels")
 }
 
 pub fn default_config_dir() -> Result<PathBuf> {

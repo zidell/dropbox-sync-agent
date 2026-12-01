@@ -25,7 +25,18 @@ function Test-RcloneRemote([string]$Rclone, [string]$RcloneConfig, [string]$Remo
 }
 
 $Cargo = (Get-Command cargo -ErrorAction Stop).Source
-$Rclone = (Get-Command rclone -ErrorAction Stop).Source
+$RcloneCommand = (Get-Command rclone -ErrorAction Stop).Source
+$RcloneItem = Get-Item -LiteralPath $RcloneCommand
+$RcloneTargets = @($RcloneItem.Target)
+if ($RcloneTargets.Count -gt 0) {
+    $RcloneTarget = [string]$RcloneTargets[0]
+    if (-not [IO.Path]::IsPathRooted($RcloneTarget)) {
+        $RcloneTarget = Join-Path $RcloneItem.DirectoryName $RcloneTarget
+    }
+    $Rclone = [IO.Path]::GetFullPath($RcloneTarget)
+} else {
+    $Rclone = $RcloneItem.FullName
+}
 $ConfigDir = Join-Path $env:APPDATA 'cloud-storage-sync'
 $Root = Join-Path $HOME 'cloud-storage'
 $BinDir = Join-Path $ClientDir 'bin'
