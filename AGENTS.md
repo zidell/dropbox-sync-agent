@@ -17,15 +17,15 @@
 - 삭제와 덮어쓰기는 직전 Dropbox revision과 작업 직전 metadata가 같은지 확인한 뒤 수행한다. 다르면 로컬 변경을 보존하고 원격을 우선 반영한다.
 - 충돌 파일이나 디렉터리는 `*.local-conflict-UTC-device`로 보존한다. 상태 파일 삭제나 강제 덮어쓰기로 복구하지 않는다.
 - 데스크톱 OAuth는 PKCE public client로 구현하고 app secret을 생성·저장·배포하지 않는다. OAuth token은 로그·명령행·저장소에 기록하지 않고 로컬 권한 제한 파일에서 읽어 rclone 자식에는 환경으로만 넘긴다.
-- rclone은 변경된 개별 경로 전송과 최초 병합에만 사용한다. `rclone test changenotify` 같은 비공개·시험용 인터페이스에는 의존하지 않는다.
+- rclone은 최초 Dropbox→빈 로컬 다운로드와 이후 변경된 개별 경로 전송에만 사용한다. `rclone test changenotify` 같은 비공개·시험용 인터페이스에는 의존하지 않는다.
 - 공통 동작은 `client-rust/`에 구현하고 OS 전용 차이는 설치·서비스 등록·숨김 자식 프로세스에만 둔다.
 - Linux에서 실제 실행본을 바꿀 때는 빌드, 설치, 서비스 재시작, 프로세스와 왕복 동기화를 확인한다. macOS와 Windows는 코드를 읽어 확인한 상태와 실제 검증 상태를 구분해 보고한다.
 
 ## 설치와 전환
 
 - Linux·macOS는 `client/scripts/setup-unix.sh`, Windows는 `client/scripts/setup-windows.ps1`만 사용한다.
-- 스크립트는 양쪽의 기존 파일을 덮어쓰지 않는 병합과 양방향 `rclone check`를 통과한 뒤에만 기존 서비스를 멈춘다.
-- 서비스가 멈춘 상태에서 최종 병합과 검증을 다시 수행한 뒤 새 상태를 초기화한다. 실패하면 기존 런타임을 다시 시작한다.
+- 최초 설치는 빈 로컬 staging 디렉터리에 Dropbox를 한 번 내려받고 그 결과의 cursor·로컬 metadata를 기준선으로 만든 뒤 동기화 루트로 전환한다.
+- 기존 설치는 상태를 초기화하거나 전체 트리를 다시 전송·검사하지 않는다. 저장된 cursor와 로컬 metadata 기준선으로 밀린 delta만 처리한다.
 - 구형 Cloudflare 상태와 새 Dropbox cursor 상태를 혼용하지 않는다. 새 기본 상태 파일은 `dropbox-state.sqlite`다.
 - Dropbox App Console에서 사용자가 해야 할 일은 한 번에 한 단계씩 안내한다.
 

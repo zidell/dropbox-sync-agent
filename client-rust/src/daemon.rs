@@ -7,15 +7,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TrySendError, sync_channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const INITIAL_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 const REMOTE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const DEBOUNCE: Duration = Duration::from_millis(500);
 const CHANNEL_CAPACITY: usize = 4096;
+const LOOP_STALL_TOLERANCE: Duration = Duration::from_secs(2);
 
 fn watcher_config() -> Config {
     Config::default().with_event_kinds(EventKindMask::CORE)
+}
+
+fn missed_runtime_interval(timeout: Duration, monotonic: Duration, wall: Duration) -> bool {
+    let deadline = timeout + LOOP_STALL_TOLERANCE;
+    monotonic > deadline || wall > deadline
 }
 
 pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
@@ -72,6 +78,7 @@ pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
     let mut remote_in_flight = true;
     let mut next_remote_request: Option<Instant> = None;
     let mut next_remote_retry: Option<Instant> = None;
+    let mut recovery_required = false;
 
     while !stop.load(Ordering::Acquire) {
         let now = Instant::now();
@@ -85,10 +92,16 @@ pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
         if let Some(deadline) = next_remote_retry {
             timeout = timeout.min(deadline.saturating_duration_since(now));
         }
+        let wait_started = Instant::now();
+        let wall_wait_started = SystemTime::now();
         match receiver.recv_timeout(timeout) {
             Ok(Ok(event)) => {
-                pending_paths.extend(event.paths);
-                debounce_at = Some(Instant::now() + DEBOUNCE);
+                if event.need_rescan() {
+                    overflow.store(true, Ordering::Release);
+                } else {
+                    pending_paths.extend(event.paths);
+                    debounce_at = Some(Instant::now() + DEBOUNCE);
+                }
             }
             Ok(Err(error)) => {
                 eprintln!("watcher error: {error}");
@@ -98,6 +111,14 @@ pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => {
                 overflow.store(true, Ordering::Release);
             }
+        }
+        let monotonic_wait = wait_started.elapsed();
+        let wall_wait = SystemTime::now()
+            .duration_since(wall_wait_started)
+            .unwrap_or_default();
+        if missed_runtime_interval(timeout, monotonic_wait, wall_wait) {
+            recovery_required = true;
+            next_remote_retry = Some(Instant::now());
         }
 
         if overflow.swap(false, Ordering::AcqRel) {
@@ -135,7 +156,23 @@ pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
             match result {
                 Ok(result) => {
                     let mut retry_after = Duration::from_secs(result.backoff_seconds);
-                    if result.changes {
+                    if recovery_required {
+                        match engine.full_cycle() {
+                            Ok(catch_up) => {
+                                recovery_required = false;
+                                next_remote_retry = None;
+                                eprintln!(
+                                    "resume/reconnect catch-up complete: remote_events={} local_changes={}",
+                                    catch_up.remote_events, catch_up.local_changes
+                                );
+                            }
+                            Err(error) => {
+                                eprintln!("resume/reconnect catch-up failed: {error:#}");
+                                retry_after = retry_after.max(REMOTE_RETRY_INTERVAL);
+                                next_remote_retry = Some(Instant::now() + REMOTE_RETRY_INTERVAL);
+                            }
+                        }
+                    } else if result.changes {
                         match engine.poll_remote() {
                             Ok(changes) if changes > 0 => {
                                 next_remote_retry = None;
@@ -153,16 +190,34 @@ pub fn run(mut engine: Engine, stop: Arc<AtomicBool>) -> Result<()> {
                 }
                 Err(error) => {
                     eprintln!("Dropbox longpoll failed: {error:#}");
-                    next_remote_request = Some(Instant::now() + REMOTE_RETRY_INTERVAL);
+                    recovery_required = true;
+                    next_remote_request = None;
+                    next_remote_retry = Some(Instant::now() + REMOTE_RETRY_INTERVAL);
                 }
             }
         }
 
         if next_remote_retry.is_some_and(|deadline| Instant::now() >= deadline) {
-            match engine.poll_remote() {
-                Ok(changes) => {
-                    eprintln!("Dropbox retry sync complete: changes={changes}");
+            let recovery = recovery_required;
+            let result = if recovery {
+                engine.full_cycle().map(|result| {
+                    (result.remote_events, result.local_changes)
+                })
+            } else {
+                engine.poll_remote().map(|changes| (changes, 0))
+            };
+            match result {
+                Ok((remote_events, local_changes)) => {
+                    if recovery {
+                        recovery_required = false;
+                    }
+                    eprintln!(
+                        "Dropbox retry sync complete: remote_events={remote_events} local_changes={local_changes}"
+                    );
                     next_remote_retry = None;
+                    if !remote_in_flight {
+                        next_remote_request = Some(Instant::now());
+                    }
                 }
                 Err(error) => {
                     eprintln!("Dropbox retry failed: {error:#}");
@@ -192,5 +247,25 @@ mod tests {
         let event_kinds = watcher_config().event_kinds();
         assert_eq!(event_kinds, EventKindMask::CORE);
         assert!(!event_kinds.intersects(EventKindMask::ALL_ACCESS));
+    }
+
+    #[test]
+    fn sleep_or_scheduler_gap_requires_delta_recovery() {
+        let timeout = Duration::from_secs(1);
+        assert!(!missed_runtime_interval(
+            timeout,
+            Duration::from_secs(1),
+            Duration::from_secs(1)
+        ));
+        assert!(missed_runtime_interval(
+            timeout,
+            Duration::from_secs(1),
+            Duration::from_secs(30)
+        ));
+        assert!(missed_runtime_interval(
+            timeout,
+            Duration::from_secs(30),
+            Duration::from_secs(30)
+        ));
     }
 }

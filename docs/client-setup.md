@@ -22,24 +22,16 @@ Windows:
 
 스크립트가 PKCE verifier를 일회성으로 생성한 뒤 브라우저 OAuth를 연다. 사용자는 최초 설치 때 계정 승인만 한 번 한다. Refresh token은 사용자 전용 설정 폴더에 저장되며 이후 access token을 자동 갱신한다. 권한이나 계정을 바꿀 때만 `--reconfigure`/`-Reconfigure`를 쓴다.
 
-## 3. 최초 병합
+## 3. 최초 다운로드와 이후 갱신
 
-스크립트는 다음 순서로 전환한다.
+최초 설치에서 `~/cloud-storage`는 비어 있어야 한다. 스크립트는 다음 순서로 전환한다.
 
-1. Dropbox에만 있는 경로를 로컬로 `--ignore-existing` 복사한다.
-2. 로컬에만 있는 경로를 Dropbox로 `--ignore-existing` 복사한다.
-3. 양방향 `rclone check --one-way`로 내용 hash까지 통과시킨다.
-4. 기존 서비스 중지 후 1~3을 다시 수행한다.
-5. `config.next.json`과 `dropbox-state.next.sqlite`로 새 실행본의 doctor, scan,
-   Dropbox cursor 초기화를 완료한다.
-6. 기존 설정·상태·실행본을 timestamp 백업한 뒤 검증된 staged 파일을 한 번에
-   설치하고 데몬을 시작한다.
+1. 빈 staging 디렉터리에 Dropbox 전체를 한 번 내려받는다.
+2. 내려받은 로컬 metadata와 Dropbox snapshot의 경로·종류·크기를 대조한다.
+3. 일치한 snapshot의 cursor와 로컬 metadata를 SQLite 기준선으로 저장한다.
+4. staging 디렉터리를 `~/cloud-storage`로 옮기고 데몬을 시작한다.
 
-같은 경로의 내용이 다르면 검사에서 멈추며 어느 쪽도 덮어쓰지 않는다.
-전체 트리 병합은 rclone fast-list와 보수적인 API·전송 동시성 제한을 사용한다.
-Dropbox가 429를 반환하면 서버의 `retry_after` 동안 추가 요청 없이 기다린 뒤
-같은 단계부터 재개한다. staged 초기화가 끝나기 전에는 기존 설정과 실행본을
-바꾸지 않는다.
+기존 설치를 갱신할 때는 Dropbox를 다시 내려받거나 양방향 검사하지 않고 기존 SQLite 상태를 유지한다. 새 데몬이 저장된 cursor 이후 원격 변경과 저장된 로컬 metadata 이후 변경만 처리한다. Dropbox가 429를 반환하면 서버의 `retry_after` 동안 추가 요청 없이 기다린 뒤 같은 단계부터 재개한다.
 
 ## 4. 정상 상태 확인
 

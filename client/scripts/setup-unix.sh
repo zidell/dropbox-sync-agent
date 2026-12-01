@@ -108,24 +108,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
 install -m 755 target/release/cloud-storage-sync "$client_dir/bin/cloud-storage-sync.next"
 
-merge_and_verify() {
-  local guard=(--fast-list --checkers 4 --transfers 1 --tpslimit 4 --tpslimit-burst 4)
-  rclone --config "$rclone_config_path" copy "$remote" "$root" \
-    --ignore-existing --create-empty-src-dirs "${guard[@]}"
-  # Dropbox serializes namespace writes. A single direct commit avoids
-  # too_many_write_operations while merging a tree with many small files.
-  rclone --config "$rclone_config_path" copy "$root" "$remote" --ignore-existing --create-empty-src-dirs \
-    --dropbox-batch-mode off "${guard[@]}"
-  rclone --config "$rclone_config_path" check "$root" "$remote" --one-way "${guard[@]}"
-  rclone --config "$rclone_config_path" check "$remote" "$root" --one-way "${guard[@]}"
-}
-
-echo "Merging disjoint local and Dropbox paths without overwriting either side."
-merge_and_verify
-
 old_runtime_stopped=no
 new_runtime_started=no
+bootstrap_root=
 restore_old_runtime() {
+  if [[ -n "$bootstrap_root" && -d "$bootstrap_root" ]]; then
+    rm -rf -- "$bootstrap_root"
+  fi
   if [[ "$old_runtime_stopped" == yes && "$new_runtime_started" == no ]]; then
     if [[ "$(uname -s)" == Linux ]]; then
       systemctl --user start cloud-storage-sync.service >/dev/null 2>&1 || true
@@ -135,6 +124,33 @@ restore_old_runtime() {
   fi
 }
 trap restore_old_runtime EXIT
+
+state_path="$config_dir/dropbox-state.sqlite"
+state_next="$config_dir/dropbox-state.next.sqlite"
+first_install=no
+if [[ ! -s "$state_path" ]]; then
+  first_install=yes
+fi
+
+if [[ "$first_install" == yes ]]; then
+  if find "$root" -mindepth 1 -print -quit | grep -q .; then
+    echo "First install requires an empty $root; Dropbox is the initial source of truth." >&2
+    exit 1
+  fi
+  bootstrap_root=$(mktemp -d "$config_dir/initial-download.XXXXXX")
+  config_bootstrap="$config_dir/config.bootstrap.json"
+  jq --arg root "$bootstrap_root" '.root = $root' "$config_next" > "$config_bootstrap"
+  guard=(--fast-list --checkers 4 --transfers 1 --tpslimit 4 --tpslimit-burst 4)
+  echo "Downloading the initial Dropbox tree once."
+  rclone --config "$rclone_config_path" copy "$remote" "$bootstrap_root" \
+    --create-empty-src-dirs "${guard[@]}"
+  rm -f -- "$state_next" "$state_next-wal" "$state_next-shm"
+  "$client_dir/bin/cloud-storage-sync.next" doctor --config "$config_bootstrap"
+  "$client_dir/bin/cloud-storage-sync.next" run --config "$config_bootstrap" --state "$state_next"
+  rm -f -- "$config_bootstrap"
+else
+  "$client_dir/bin/cloud-storage-sync.next" doctor --config "$config_next"
+fi
 
 if [[ "$(uname -s)" == Linux ]]; then
   if systemctl --user is-active --quiet cloud-storage-sync.service; then
@@ -149,13 +165,15 @@ else
   fi
 fi
 
-merge_and_verify
-state_path="$config_dir/dropbox-state.sqlite"
-state_next="$config_dir/dropbox-state.next.sqlite"
-rm -f -- "$state_next" "$state_next-wal" "$state_next-shm"
-"$client_dir/bin/cloud-storage-sync.next" doctor --config "$config_next"
-"$client_dir/bin/cloud-storage-sync.next" scan --config "$config_next"
-"$client_dir/bin/cloud-storage-sync.next" run --config "$config_next" --state "$state_next"
+if [[ "$first_install" == yes ]]; then
+  if find "$root" -mindepth 1 -print -quit | grep -q .; then
+    echo "Sync root changed during initial setup; refusing to overwrite it." >&2
+    exit 1
+  fi
+  rmdir "$root"
+  mv "$bootstrap_root" "$root"
+  bootstrap_root=
+fi
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 [[ ! -e "$config_path" ]] || cp -p "$config_path" "$config_dir/config.before-setup-$stamp.json"
@@ -163,18 +181,17 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 [[ ! -e "$client_dir/bin/cloud-storage-sync" ]] || \
   cp -p "$client_dir/bin/cloud-storage-sync" "$client_dir/bin/cloud-storage-sync.before-setup-$stamp"
 mv "$config_next" "$config_path"
-mv "$state_next" "$state_path"
-for suffix in -wal -shm; do
-  if [[ -e "$state_next$suffix" ]]; then
-    mv "$state_next$suffix" "$state_path$suffix"
-  else
-    rm -f -- "$state_path$suffix"
-  fi
-done
+if [[ "$first_install" == yes ]]; then
+  mv "$state_next" "$state_path"
+  for suffix in -wal -shm; do
+    if [[ -e "$state_next$suffix" ]]; then
+      mv "$state_next$suffix" "$state_path$suffix"
+    else
+      rm -f -- "$state_path$suffix"
+    fi
+  done
+fi
 mv "$client_dir/bin/cloud-storage-sync.next" "$client_dir/bin/cloud-storage-sync"
-"$client_dir/bin/cloud-storage-sync" doctor
-"$client_dir/bin/cloud-storage-sync" scan
-"$client_dir/bin/cloud-storage-sync" run
 
 if [[ "$(uname -s)" == Linux ]]; then
   mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"

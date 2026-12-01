@@ -26,7 +26,7 @@ Cloudflare 서버 계층은 없다. longpoll은 cursor만 보내며 인증 헤�
 - `client-rust/src/engine.rs`: 로컬·원격 3자 비교, 충돌 보존, rclone 개별 전송.
 - `client-rust/src/daemon.rs`: 파일 와처와 longpoll 작업 스레드 조정.
 - `client-rust/src/store.rs`: cursor, 로컬 기준선, Dropbox `rev/content_hash`, 미완료 작업을 SQLite에 저장.
-- `client/scripts/`: 최초 OAuth, 비파괴 병합, 빌드, OS 서비스 전환.
+- `client/scripts/`: 최초 OAuth, Dropbox→빈 로컬 1회 다운로드, 빌드, OS 서비스 전환.
 
 ## 정상 실행 순서
 
@@ -35,6 +35,7 @@ Cloudflare 서버 계층은 없다. longpoll은 cursor만 보내며 인증 헤�
 3. longpoll을 시작한다. 변경이 없으면 60초 뒤 연결만 갱신하고, 변경이 생기면 즉시 반환한다.
 4. 원격 변경은 임시 파일로 내려받아 같은 파일시스템에서 rename한다.
 5. 로컬 와처 변경은 debounce 후 해당 경로 metadata를 다시 읽고 rclone으로 그 경로만 전송한다.
+6. 절전 복귀나 네트워크 재연결 뒤에는 저장된 cursor로 원격 delta를 받고, 저장된 로컬 metadata와 현재 폴더 metadata의 차이만 다시 적용한다.
 
 Dropbox는 경로를 대소문자 비구분으로 취급하면서 부모 폴더의 대소문자 변경을 자식 `path_display`에 바로 반영하지 않을 수 있다. 최초 기준선과 cursor reset snapshot은 로컬에 이미 존재하는 경로의 대소문자를 정본으로 원격 metadata를 매핑하고, 이후 이벤트도 저장된 로컬 부모 경로에 맞춘다. Linux 로컬에 ASCII 대소문자만 다른 두 경로가 함께 있으면 Dropbox에 무손실로 표현할 수 없으므로 초기화를 거부한다.
 

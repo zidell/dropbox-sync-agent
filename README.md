@@ -23,7 +23,7 @@ local files ── native watcher ───────────┤
 
 - Remote changes wake the agent immediately through Dropbox longpoll.
 - Local changes are detected by the operating system's filesystem watcher.
-- rclone is invoked for individual path transfers and the guarded initial merge.
+- rclone is invoked for the one-time Dropbox-to-empty-local download and later individual path transfers.
 - Dropbox cursors and file revisions are stored in SQLite so interrupted work can resume safely.
 - Simultaneous changes preserve the local version as `*.local-conflict-UTC-device` before applying the Dropbox version.
 
@@ -63,7 +63,7 @@ Windows PowerShell:
 & .\client\scripts\setup-windows.ps1
 ```
 
-The setup performs a non-destructive initial merge, verifies both directions, stages the new executable and state, and switches the background service only after all checks pass. Existing files with the same path but different content stop the installation instead of being overwritten.
+On first setup, the local sync root must be empty. The installer downloads Dropbox once into a staging directory, records the matching Dropbox cursor and local metadata as the baseline, then activates that directory. Later upgrades retain this state and process only Dropbox cursor events and local metadata differences; they do not repeat a whole-tree merge or bidirectional check.
 
 For detailed behavior and recovery procedures, see [client setup](docs/client-setup.md), [architecture](docs/architecture.md), and [conflict and recovery](docs/conflict-and-recovery.md).
 

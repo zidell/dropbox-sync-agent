@@ -24,25 +24,6 @@ function Test-RcloneRemote([string]$Rclone, [string]$RcloneConfig, [string]$Remo
     }
 }
 
-function Merge-AndVerify([string]$Rclone, [string]$RcloneConfig, [string]$Remote, [string]$Root) {
-    $Guard = @('--fast-list', '--checkers', '4', '--transfers', '1',
-        '--tpslimit', '4', '--tpslimit-burst', '4')
-    Invoke-Checked 'Dropbox-to-local merge failed' {
-        & $Rclone --config $RcloneConfig copy $Remote $Root --ignore-existing `
-            --create-empty-src-dirs @Guard
-    }
-    Invoke-Checked 'Local-to-Dropbox merge failed' {
-        & $Rclone --config $RcloneConfig copy $Root $Remote --ignore-existing `
-            --create-empty-src-dirs --dropbox-batch-mode off @Guard
-    }
-    Invoke-Checked 'Local-to-Dropbox verification failed' {
-        & $Rclone --config $RcloneConfig check $Root $Remote --one-way @Guard
-    }
-    Invoke-Checked 'Dropbox-to-local verification failed' {
-        & $Rclone --config $RcloneConfig check $Remote $Root --one-way @Guard
-    }
-}
-
 $Cargo = (Get-Command cargo -ErrorAction Stop).Source
 $Rclone = (Get-Command rclone -ErrorAction Stop).Source
 $ConfigDir = Join-Path $env:APPDATA 'cloud-storage-sync'
@@ -141,8 +122,59 @@ try {
     Pop-Location
 }
 
-Write-Host 'Merging disjoint local and Dropbox paths without overwriting either side.'
-Merge-AndVerify $Rclone $RcloneConfigPath $Remote $Root
+$StatePath = Join-Path $ConfigDir 'dropbox-state.sqlite'
+$StateNext = Join-Path $ConfigDir 'dropbox-state.next.sqlite'
+$FirstInstall = -not (Test-Path -LiteralPath $StatePath -PathType Leaf)
+$BootstrapRoot = $null
+$ConfigBootstrap = Join-Path $ConfigDir 'config.bootstrap.json'
+
+if ($FirstInstall) {
+    try {
+        if ($null -ne (Get-ChildItem -LiteralPath $Root -Force | Select-Object -First 1)) {
+            throw "First install requires an empty $Root; Dropbox is the initial source of truth."
+        }
+        $BootstrapRoot = Join-Path $ConfigDir ("initial-download-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $BootstrapRoot | Out-Null
+        $BootstrapConfig = [ordered]@{}
+        foreach ($Entry in $Config.GetEnumerator()) {
+            $BootstrapConfig[$Entry.Key] = $Entry.Value
+        }
+        $BootstrapConfig.root = $BootstrapRoot
+        [IO.File]::WriteAllText(
+            $ConfigBootstrap,
+            ($BootstrapConfig | ConvertTo-Json -Depth 4),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $Guard = @('--fast-list', '--checkers', '4', '--transfers', '1',
+            '--tpslimit', '4', '--tpslimit-burst', '4')
+        Write-Host 'Downloading the initial Dropbox tree once.'
+        Invoke-Checked 'Initial Dropbox download failed' {
+            & $Rclone --config $RcloneConfigPath copy $Remote $BootstrapRoot `
+                --create-empty-src-dirs @Guard
+        }
+        Remove-Item $StateNext, "$StateNext-wal", "$StateNext-shm" `
+            -Force -ErrorAction SilentlyContinue
+        Invoke-Checked 'staged client doctor failed' {
+            & $ConsoleNext doctor --config $ConfigBootstrap
+        }
+        Invoke-Checked 'initial Dropbox baseline failed' {
+            & $ConsoleNext run --config $ConfigBootstrap --state $StateNext
+        }
+        Remove-Item $ConfigBootstrap -Force
+    } catch {
+        if ($null -ne $BootstrapRoot -and (Test-Path -LiteralPath $BootstrapRoot)) {
+            Remove-Item -LiteralPath $BootstrapRoot -Recurse -Force
+        }
+        $BootstrapRoot = $null
+        Remove-Item $ConfigBootstrap, $StateNext, "$StateNext-wal", "$StateNext-shm" `
+            -Force -ErrorAction SilentlyContinue
+        throw
+    }
+} else {
+    Invoke-Checked 'staged client doctor failed' {
+        & $ConsoleNext doctor --config $ConfigNext
+    }
+}
 
 $ExistingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 $OldTaskStopped = $false
@@ -152,22 +184,18 @@ try {
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         $OldTaskStopped = $true
     }
-    Merge-AndVerify $Rclone $RcloneConfigPath $Remote $Root
+
+    if ($FirstInstall) {
+        if ($null -ne (Get-ChildItem -LiteralPath $Root -Force | Select-Object -First 1)) {
+            throw 'Sync root changed during initial setup; refusing to overwrite it.'
+        }
+        Remove-Item -LiteralPath $Root -Force
+        Move-Item -LiteralPath $BootstrapRoot -Destination $Root
+        $BootstrapRoot = $null
+    }
 
     $ConsoleBinary = Join-Path $BinDir 'cloud-storage-sync.exe'
     $TaskBinary = Join-Path $BinDir 'cloud-storage-sync-task.exe'
-    $StatePath = Join-Path $ConfigDir 'dropbox-state.sqlite'
-    $StateNext = Join-Path $ConfigDir 'dropbox-state.next.sqlite'
-    Remove-Item $StateNext, "$StateNext-wal", "$StateNext-shm" -Force -ErrorAction SilentlyContinue
-    Invoke-Checked 'staged client doctor failed' {
-        & $ConsoleNext doctor --config $ConfigNext
-    }
-    Invoke-Checked 'staged client scan failed' {
-        & $ConsoleNext scan --config $ConfigNext
-    }
-    Invoke-Checked 'staged Dropbox state initialization failed' {
-        & $ConsoleNext run --config $ConfigNext --state $StateNext
-    }
 
     $Stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     if (Test-Path -LiteralPath $ConfigPath) {
@@ -183,21 +211,20 @@ try {
         Copy-Item $TaskBinary (Join-Path $BinDir "cloud-storage-sync-task.before-setup-$Stamp.exe")
     }
     Move-Item $ConfigNext $ConfigPath -Force
-    Move-Item $StateNext $StatePath -Force
-    foreach ($Suffix in '-wal', '-shm') {
-        $NextSidecar = "$StateNext$Suffix"
-        $StateSidecar = "$StatePath$Suffix"
-        if (Test-Path -LiteralPath $NextSidecar) {
-            Move-Item $NextSidecar $StateSidecar -Force
-        } else {
-            Remove-Item $StateSidecar -Force -ErrorAction SilentlyContinue
+    if ($FirstInstall) {
+        Move-Item $StateNext $StatePath -Force
+        foreach ($Suffix in '-wal', '-shm') {
+            $NextSidecar = "$StateNext$Suffix"
+            $StateSidecar = "$StatePath$Suffix"
+            if (Test-Path -LiteralPath $NextSidecar) {
+                Move-Item $NextSidecar $StateSidecar -Force
+            } else {
+                Remove-Item $StateSidecar -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     Move-Item $ConsoleNext $ConsoleBinary -Force
     Move-Item $TaskNext $TaskBinary -Force
-    Invoke-Checked 'client doctor failed' { & $ConsoleBinary doctor }
-    Invoke-Checked 'client scan failed' { & $ConsoleBinary scan }
-    Invoke-Checked 'Dropbox state verification failed' { & $ConsoleBinary run }
 
     $Action = New-ScheduledTaskAction -Execute $TaskBinary -Argument 'daemon --quiet' -WorkingDirectory $ClientDir
     $CurrentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -218,6 +245,10 @@ try {
     }
     $OldTaskStopped = $false
 } finally {
+    if ($null -ne $BootstrapRoot -and (Test-Path -LiteralPath $BootstrapRoot)) {
+        Remove-Item -LiteralPath $BootstrapRoot -Recurse -Force
+    }
+    Remove-Item $ConfigBootstrap -Force -ErrorAction SilentlyContinue
     if ($OldTaskStopped -and $null -ne $ExistingTask) {
         Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
         Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

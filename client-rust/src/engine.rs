@@ -60,17 +60,23 @@ impl Engine {
         }
         self.finish_pending()?;
         let remote_events = self.poll_remote()?;
-        let current = scan(&self.config)?;
-        let baseline = self.store.local_all()?;
-        let changes = diff_local(&baseline, &current);
-        let local_changes = changes.len();
-        self.apply_local_changes(changes)?;
+        let local_changes = self.poll_local()?;
         Ok(RunResult {
             initialized: false,
             remote_events,
             local_changes,
             cursor: self.cursor()?,
         })
+    }
+
+    pub fn poll_local(&mut self) -> Result<usize> {
+        self.finish_pending()?;
+        let current = scan(&self.config)?;
+        let baseline = self.store.local_all()?;
+        let changes = diff_local(&baseline, &current);
+        let local_changes = changes.len();
+        self.apply_local_changes(changes)?;
+        Ok(local_changes)
     }
 
     pub fn cursor(&self) -> Result<String> {
@@ -625,7 +631,7 @@ fn validate_initial_alignment(
     }
     if !mismatches.is_empty() {
         bail!(
-            "local and Dropbox are not initially aligned; run the one-time merge first (first mismatches: {})",
+            "the initial Dropbox download and local tree are not aligned (first mismatches: {})",
             mismatches.join(", ")
         );
     }

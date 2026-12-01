@@ -25,6 +25,7 @@ Windows에서는 PowerShell parser로 `setup-windows.ps1`을 읽고 syntax error
 - 로컬 업로드 직전 원격 revision이 달라지면 conflict를 보존하는지
 - 원격 디렉터리 삭제와 내부 로컬 수정이 겹치면 디렉터리를 보존하는지
 - 네트워크 단절 뒤 같은 cursor로 재연결하는지
+- 절전 복귀·네트워크 재연결 뒤 원격 cursor delta와 로컬 metadata delta를 함께 처리하는지
 - API와 longpoll의 429 응답에서 `retry_after`를 지킨 뒤 같은 요청을 재개하는지
 - 파일 와처 overflow 뒤 전체 로컬 스캔으로 회복하는지
 - Windows GUI 실행본과 rclone 자식에 콘솔 창이 없는지
