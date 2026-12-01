@@ -24,6 +24,17 @@ function Test-RcloneRemote([string]$Rclone, [string]$RcloneConfig, [string]$Remo
     }
 }
 
+function Wait-ExecutableExit([string]$ExecutablePath, [int]$TimeoutSeconds = 15) {
+    $Deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        $Running = @(Get-CimInstance Win32_Process -Filter "Name = 'cloud-storage-sync-task.exe'" |
+            Where-Object { $_.ExecutablePath -eq $ExecutablePath })
+        if ($Running.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $Deadline)
+    throw "Timed out waiting for $ExecutablePath to exit"
+}
+
 $Cargo = (Get-Command cargo -ErrorAction Stop).Source
 $RcloneCommand = (Get-Command rclone -ErrorAction Stop).Source
 $RcloneItem = Get-Item -LiteralPath $RcloneCommand
@@ -189,11 +200,14 @@ if ($FirstInstall) {
 
 $ExistingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 $OldTaskStopped = $false
+$ConsoleBinary = Join-Path $BinDir 'cloud-storage-sync.exe'
+$TaskBinary = Join-Path $BinDir 'cloud-storage-sync-task.exe'
 try {
     if ($null -ne $ExistingTask) {
         Disable-ScheduledTask -TaskName $TaskName | Out-Null
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         $OldTaskStopped = $true
+        Wait-ExecutableExit $TaskBinary
     }
 
     if ($FirstInstall) {
@@ -204,9 +218,6 @@ try {
         Move-Item -LiteralPath $BootstrapRoot -Destination $Root
         $BootstrapRoot = $null
     }
-
-    $ConsoleBinary = Join-Path $BinDir 'cloud-storage-sync.exe'
-    $TaskBinary = Join-Path $BinDir 'cloud-storage-sync-task.exe'
 
     $Stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     if (Test-Path -LiteralPath $ConfigPath) {
@@ -234,8 +245,9 @@ try {
             }
         }
     }
-    Move-Item $ConsoleNext $ConsoleBinary -Force
-    Move-Item $TaskNext $TaskBinary -Force
+    Copy-Item $ConsoleNext $ConsoleBinary -Force
+    Copy-Item $TaskNext $TaskBinary -Force
+    Remove-Item $ConsoleNext, $TaskNext -Force
 
     $Action = New-ScheduledTaskAction -Execute $TaskBinary -Argument 'daemon --quiet' -WorkingDirectory $ClientDir
     $CurrentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
